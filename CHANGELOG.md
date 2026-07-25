@@ -3,6 +3,61 @@
 All notable changes to Palworld Server Manager are documented here.
 This project adheres to [Semantic Versioning](https://semver.org/).
 
+## [2.6.0] — Unreleased
+
+### At a glance
+- **Run the manager as a Windows service.** Your worlds now come back after a reboot even
+  if nobody logs in, and they keep running when you sign out — the thing the old "start at
+  login" setting could never do. Install it with one script; the desktop app still works
+  and simply attaches to the running service. Aimed at anyone hosting on a spare box, a
+  home server or a VPS.
+- **Stopping is now graceful.** `sc stop` and a normal Windows shutdown give each world
+  time to save and shut down properly instead of killing it mid-write.
+
+### Added
+- **Windows service support.** A new `resources\service\` folder ships with the Windows
+  build: run `install-service.cmd` (or `Install-Service.ps1` from an administrator prompt)
+  and the manager registers itself with Windows as a proper service — visible in
+  `services.msc`, set to start automatically, and configured to restart itself if it ever
+  crashes. The installer also moves your data to `C:\ProgramData\palworld-server-manager`
+  and locks it down, copies your existing worlds and backups across from `%APPDATA%`
+  (a copy — your originals are left where they are), and adds firewall rules for each
+  world's game and query ports. That last part matters more than it sounds: a service runs
+  where Windows can't show you its "allow this app through the firewall?" prompt, so
+  without those rules the servers would run perfectly and nobody could join.
+
+  The service listens on `127.0.0.1` only. The app has no login screen, so it is not
+  something to put on a network — reach it over Remote Desktop, or forward the port with
+  `ssh -L 4317:127.0.0.1:4317 user@your-server`. `Uninstall-Service.ps1` reverses the whole
+  thing and never deletes your data. See the README for the full walkthrough.
+
+- **Clean shutdown of running worlds.** Whether the trigger is `sc stop`, a Windows
+  restart, or the uninstaller, the manager now stops each running world properly — it sends
+  the in-game shutdown, waits for Palworld to save, and only then exits. Previously a
+  service stop would have hard-killed the process mid-save.
+
+### Changed
+- **The desktop app attaches to the service instead of competing with it.** When a server
+  is already running on port 4317, opening the app connects to that one rather than
+  starting a second — so quitting the window no longer risks taking your servers down, and
+  two copies can never fight over the world registry. If the service is installed but
+  stopped, the app now says so plainly rather than starting up on a different data folder
+  and appearing to have lost every world.
+
+- **"Start automatically at login" is suppressed while the service is installed**, since
+  the worlds are already running before you sign in. Your setting is remembered, not
+  overwritten — uninstall the service and it comes back.
+
+- **Safe deletes stay recoverable under the service.** Deleting a world's files while
+  running as a service now moves them to a `trash\` folder in the data directory instead of
+  the Recycle Bin, which for a background service is a place no one can actually open.
+
+### Fixed
+- Background timers (the scheduler, crash guardian, metrics sampler and player-presence
+  poller) are now stopped on shutdown instead of running until the process is killed. The
+  crash guardian in particular could relaunch a world that was in the middle of being shut
+  down.
+
 ## [2.5.0] — 2026-07-19
 
 ### At a glance

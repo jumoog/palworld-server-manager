@@ -18,6 +18,9 @@ jobs:
       - run: npm ci
       - run: npm run build:next
       - run: npm run prepare:standalone
+      # Fetches the WinSW service wrapper. The SHA-256 is pinned in the script, so
+      # a moved or tampered release asset fails the build rather than shipping.
+      - run: npm run prepare:winsw
       - run: npx electron-builder --win --publish never
       - uses: actions/upload-artifact@v4
         with:

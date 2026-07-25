@@ -1,0 +1,94 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  WinSW configuration for the Palworld Server Manager service.
+
+  %BASE% is the folder holding psm-service.exe (this file's folder), so nothing
+  here needs rewriting at install time and the service survives an install to any
+  directory. Layout it assumes:
+
+      <install>\Palworld Server Manager.exe
+      <install>\resources\app\           (the Next standalone server)
+      <install>\resources\service\       (%BASE% — this file, WinSW, the host scripts)
+
+  Install and start it with resources\service\Install-Service.ps1, not by hand:
+  that script also creates and ACLs the data directory, migrates existing data,
+  and adds the firewall rules the game servers need.
+-->
+<service>
+  <id>PalworldServerManager</id>
+  <name>Palworld Server Manager</name>
+  <description>Runs Palworld dedicated servers headlessly: world autostart, scheduled restarts and backups, crash guardian, and the management UI on http://127.0.0.1:4317 (loopback only).</description>
+
+  <!--
+    The Electron binary runs the headless host as plain Node, via
+    ELECTRON_RUN_AS_NODE below. This is the same mechanism electron/main.js
+    already uses to run the Next server, so it is proven against this bundle.
+    In node mode Electron never touches Chromium or a window station, which is
+    what makes it safe in session 0.
+  -->
+  <executable>%BASE%\..\..\Palworld Server Manager.exe</executable>
+  <arguments>"%BASE%\service-host.js"</arguments>
+  <workingdirectory>%BASE%\..\app</workingdirectory>
+
+  <!--
+    GRACEFUL STOP — do not remove.
+    Without a stopexecutable, WinSW asks the process to quit with a console Ctrl+C
+    and falls back to TerminateProcess when it can't be delivered. A service-hosted
+    process has no console, so the fallback always wins and every Palworld server
+    is hard-killed with no chance to save. service-stop.js instead POSTs to the
+    host's control server, which stops the worlds properly and then exits.
+
+    stoptimeout is the budget for that: worlds stop in parallel with a 5s in-game
+    shutdown warning, plus supervisor's hard-kill fallback at waittime+5s and an
+    800ms settle for Palworld's ini rewrite. 90s leaves room for a slow disk and
+    a dozen worlds.
+  -->
+  <stopexecutable>%BASE%\..\..\Palworld Server Manager.exe</stopexecutable>
+  <stoparguments>"%BASE%\service-stop.js"</stoparguments>
+  <stoptimeout>90 sec</stoptimeout>
+  <!-- Keep the SCM patient instead of declaring the service hung mid-stop. -->
+  <waithint>120 sec</waithint>
+  <sleeptime>1 sec</sleeptime>
+
+  <!--
+    NOTE: WinSW 2.12.0 has no <preshutdown> option (verified against that
+    release's own sample-allOptions.xml), so at OS shutdown this service gets the
+    machine-wide WaitToKillServiceTimeout budget, which defaults to 5 seconds —
+    not enough to stop a world cleanly. Install-Service.ps1 raises that registry
+    value to 60s for this reason. `sc stop` and reboots initiated through the app
+    are unaffected and use the full stoptimeout above.
+  -->
+
+  <startmode>Automatic</startmode>
+  <!-- Let the network stack and disks settle before SteamCMD and the servers start. -->
+  <delayedAutoStart>true</delayedAutoStart>
+
+  <onfailure action="restart" delay="10 sec"/>
+  <onfailure action="restart" delay="30 sec"/>
+  <onfailure action="restart" delay="60 sec"/>
+  <resetfailure>1 hour</resetfailure>
+
+  <logpath>%ProgramData%\palworld-server-manager\logs\service</logpath>
+  <log mode="roll-by-size">
+    <sizeThreshold>10240</sizeThreshold>
+    <keepFiles>8</keepFiles>
+  </log>
+
+  <!--
+    ELECTRON_RUN_AS_NODE is inherited by everything the app spawns (SteamCMD, the
+    PowerShell calls in lib/metrics.js and lib/trash.js, PalServer-Win64-Shipping.exe).
+    None of them are Electron, so it has no effect there — but it will show up in
+    a process listing, which is expected rather than a symptom.
+  -->
+  <env name="ELECTRON_RUN_AS_NODE" value="1"/>
+  <env name="PORT" value="4317"/>
+  <!-- Loopback only. The app ships no login screen; see the README before changing this. -->
+  <env name="HOSTNAME" value="127.0.0.1"/>
+  <env name="NODE_ENV" value="production"/>
+  <env name="PALWORLD_SQLITE_BACKEND" value="wasm"/>
+  <env name="PALWORLD_MANAGER_DATA_DIR" value="%ProgramData%\palworld-server-manager"/>
+  <env name="PSM_SERVICE" value="1"/>
+  <env name="NODE_OPTIONS" value="--no-warnings"/>
+
+  <!-- No <serviceaccount>: WinSW defaults to LocalSystem, which is what we want. -->
+</service>

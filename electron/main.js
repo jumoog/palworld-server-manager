@@ -37,19 +37,36 @@ if (process.env.PORTABLE_EXECUTABLE_DIR) {
 }
 
 // ---------------------------------------------------------------------------
-// SINGLE INSTANCE LOCK — prevents the "infinite windows" cascade.
-// If a second copy launches, focus the existing window instead of spawning one.
+// SERVICE CLI — must run BEFORE the single-instance lock below. These flags are
+// a one-shot command, not an app launch: if they went through the lock, running
+// one while the app is open would merely focus the existing window and exit.
+//
+// The real work lives in the PowerShell scripts, which this only launches
+// elevated. electron-builder produces a GUI-subsystem binary, so anything we
+// printed here would go nowhere — a console window with real output and exit
+// codes is the whole point.
 // ---------------------------------------------------------------------------
-const gotLock = app.requestSingleInstanceLock();
-if (!gotLock) {
-  app.quit();
+const SERVICE_FLAGS = ["--install-service", "--uninstall-service", "--service-status"];
+const serviceFlag = process.argv.find((a) => SERVICE_FLAGS.includes(a));
+
+if (serviceFlag) {
+  app.whenReady().then(() => runServiceCommand(serviceFlag));
 } else {
-  app.on("second-instance", () => {
-    // A second launch (e.g. clicking the shortcut again) reveals the running app,
-    // creating the window if it started to the tray.
-    showWindow();
-  });
-  main();
+  // -------------------------------------------------------------------------
+  // SINGLE INSTANCE LOCK — prevents the "infinite windows" cascade.
+  // If a second copy launches, focus the existing window instead of spawning one.
+  // -------------------------------------------------------------------------
+  const gotLock = app.requestSingleInstanceLock();
+  if (!gotLock) {
+    app.quit();
+  } else {
+    app.on("second-instance", () => {
+      // A second launch (e.g. clicking the shortcut again) reveals the running app,
+      // creating the window if it started to the tray.
+      showWindow();
+    });
+    main();
+  }
 }
 
 function dataDir() {
@@ -65,6 +82,87 @@ function logToFile(msg) {
   try {
     fs.appendFileSync(path.join(dataDir(), "launcher.log"), `[${new Date().toISOString()}] ${msg}\n`);
   } catch {}
+}
+
+// ---------------------------------------------------------------------------
+// WINDOWS SERVICE INTEGRATION
+//
+// When the manager is installed as a service (resources/service/), a LocalSystem
+// process already runs the Next server against C:\ProgramData and keeps the game
+// servers alive with nobody logged in. This app then becomes a front-end for it:
+// it attaches to the running server instead of starting a second one.
+//
+// That is not a nicety. Two processes on one registry.sqlite corrupt the WASM
+// backend's lock (lib/sqlite.js clearStaleLock removes the lock directory on
+// every open), and a second server would read %APPDATA% — a different, empty
+// world registry that looks exactly like data loss to the user.
+//
+// Install-Service.ps1 writes the marker; Uninstall-Service.ps1 removes it.
+// ---------------------------------------------------------------------------
+function serviceMarkerPath() {
+  return path.join(process.env.ProgramData || "C:\\ProgramData", "palworld-server-manager", "service.json");
+}
+
+function readServiceMarker() {
+  if (process.platform !== "win32") return null;
+  try {
+    const m = JSON.parse(fs.readFileSync(serviceMarkerPath(), "utf8"));
+    return m && m.installed ? m : null;
+  } catch {
+    return null;
+  }
+}
+
+// True when this launch is talking to a server it did not start (the service, or
+// another copy of the app). Set by startNextServer().
+let attachedToRunningServer = false;
+
+// Hand a service flag to the matching PowerShell script, elevated. We only launch
+// it — UAC consent and all output belong to that console window, not to us.
+function runServiceCommand(flag) {
+  const dir = path.join(process.resourcesPath, "service");
+  if (flag === "--service-status") {
+    const marker = readServiceMarker();
+    dialog.showMessageBoxSync({
+      type: marker ? "info" : "warning",
+      title: "Palworld Server Manager service",
+      message: marker ? "The Windows service is installed." : "The Windows service is not installed.",
+      detail: marker
+        ? `Install directory: ${marker.installDir}\nPort: ${marker.port}\nVersion: ${marker.version}\n\n` +
+          `Run "sc query PalworldServerManager" to see whether it is currently running.`
+        : `Install it by running, as an administrator:\n${path.join(dir, "Install-Service.ps1")}`,
+    });
+    app.exit(0);
+    return;
+  }
+
+  const script = flag === "--install-service" ? "Install-Service.ps1" : "Uninstall-Service.ps1";
+  const scriptPath = path.join(dir, script);
+  if (!fs.existsSync(scriptPath)) {
+    dialog.showErrorBox("Service scripts missing", `Could not find ${scriptPath}. This build was packaged without the Windows service files.`);
+    app.exit(1);
+    return;
+  }
+
+  const args = ["-NoProfile", "-ExecutionPolicy", "Bypass", "-NoExit", "-File", scriptPath];
+  if (flag === "--install-service") {
+    // Pass this user's APPDATA explicitly — after elevation it would resolve to
+    // the elevating account, and the data migration would find nothing.
+    args.push("-SourceDataDir", path.join(app.getPath("appData"), "palworld-server-manager"));
+  }
+  const inner = args.map((a) => `'${String(a).replace(/'/g, "''")}'`).join(",");
+
+  try {
+    spawn("powershell.exe", [
+      "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command",
+      `Start-Process powershell -Verb RunAs -ArgumentList ${inner}`,
+    ], { detached: true, stdio: "ignore", windowsHide: true }).unref();
+  } catch (e) {
+    dialog.showErrorBox("Could not elevate", `Failed to launch the elevated installer: ${e.message}`);
+    app.exit(1);
+    return;
+  }
+  app.exit(0);
 }
 
 // ---------------------------------------------------------------------------
@@ -128,13 +226,17 @@ function applyAutostart(enabled) {
   try { app.setLoginItemSettings({ openAtLogin: enabled, openAsHidden: enabled, args: ["--hidden"] }); } catch (e) { logToFile(`setLoginItemSettings failed: ${e.message}`); }
 }
 
-function initAutostart() {
+function initAutostart({ serviceActive = false } = {}) {
   let enabled = readAutostartPref();
   if (enabled === null) {
     enabled = true; // fresh install, or an upgrade that predates this setting
     writeAutostartPref(enabled);
   }
-  applyAutostart(enabled);
+  // With the Windows service installed the worlds are already running before
+  // anyone signs in, so a login item would only add a redundant process. Suppress
+  // it at runtime WITHOUT touching the stored preference, so uninstalling the
+  // service restores whatever the user actually chose.
+  applyAutostart(serviceActive ? false : enabled);
 }
 
 // ---------------------------------------------------------------------------
@@ -252,8 +354,38 @@ function createTray() {
   }
 }
 
-function startNextServer() {
-  if (isDev) return; // dev uses `next dev` started by the npm script
+// Returns "handled" when it has already put an error window on screen and main()
+// should stop; anything else means carry on and wait for the server. (Callers must
+// not infer this from nextProc being null — a missing server.js also leaves it
+// null, and that case still wants the generic timeout error below.)
+async function startNextServer() {
+  if (isDev) return "dev"; // dev uses `next dev` started by the npm script
+
+  // Something is already serving on our port — the Windows service, most likely.
+  // Attach to it rather than starting a rival server on the same database.
+  // nextProc stays null, which is what keeps the quit handlers below from
+  // killing a server we don't own.
+  if (await pingServer(`http://127.0.0.1:${PORT}`)) {
+    attachedToRunningServer = true;
+    logToFile(`Attached to an existing server on :${PORT} (Windows service or another instance)`);
+    return "attached";
+  }
+
+  // The service is registered but isn't answering. Starting our own server here
+  // would silently fall back to %APPDATA% and show an empty world list, which
+  // reads as "all my worlds are gone". Say what's actually wrong instead.
+  const marker = readServiceMarker();
+  if (marker) {
+    logToFile("Service marker present but nothing is listening — refusing to start a second server");
+    showErrorWindow(
+      "The Palworld Server Manager service is installed, but it isn't running.<br><br>" +
+      "Start it from <b>services.msc</b>, or run <code>sc start PalworldServerManager</code> " +
+      "in an administrator terminal.<br><br>" +
+      "This window will not start a second copy of the server, because it would use a " +
+      "different data folder and appear to have lost your worlds."
+    );
+    return "handled";
+  }
 
   const base = resourcePath();
   const serverPath = path.join(base, "server.js");
@@ -379,7 +511,6 @@ function main() {
   app.whenReady().then(async () => {
     // Ensures Windows uses our icon (not the default Electron one) in the taskbar.
     if (process.platform === "win32") app.setAppUserModelId("com.palworld.servermanager");
-    initAutostart();
 
     // Did we launch at login (autostart-to-tray) rather than by hand? The .desktop /
     // login-item pass --hidden; Windows also reports it via getLoginItemSettings.
@@ -389,7 +520,20 @@ function main() {
       if (li.wasOpenedAtLogin || li.wasOpenedAsHidden) launchedHidden = true;
     } catch {}
 
-    startNextServer();
+    const startResult = await startNextServer();
+
+    // After startNextServer, so we know whether a service is in play. When one is,
+    // launching this app at every sign-in is pointless — the worlds are already up.
+    //
+    // Keyed on the marker ALONE, not on attachedToRunningServer: that flag is set
+    // by a bare ping, so anything at all answering on :4317 (a stray `next start`,
+    // an unrelated app) would otherwise be read as "a service is installed" and
+    // silently tear down the user's real autostart entry.
+    initAutostart({ serviceActive: !!readServiceMarker() });
+
+    // The "service installed but stopped" case already has its own error window.
+    if (startResult === "handled") return;
+
     const url = isDev ? process.env.ELECTRON_START_URL : `http://127.0.0.1:${PORT}`;
     serverReady = await waitForServer(url);
 
@@ -414,6 +558,12 @@ function main() {
     });
   });
 
+  // NOTE for both handlers below: the `if (nextProc)` guard is load-bearing, not
+  // just defensive. When this app attached to a Windows service (see
+  // startNextServer), nextProc is null because we never spawned anything — and
+  // that is precisely what stops "quit the window" from taking down a service that
+  // is running other people's game servers. Do not "simplify" these into an
+  // unconditional kill or a ping-and-kill.
   app.on("window-all-closed", () => {
     // With close-to-tray on, the window hides rather than closes, so this never fires
     // and the app keeps running in the tray. It only fires when the window genuinely
