@@ -6,3 +6,7 @@ dist-standalone/
 *.log
 .DS_Store
 .claude/
+
+# Fetched at build time by scripts/fetch-winsw.js against a pinned SHA-256.
+# The repo carries no binaries.
+resources/service/psm-service.exe

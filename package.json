@@ -11,12 +11,13 @@
     "dev": "concurrently -k -n next,electron -c cyan,magenta \"npm:dev:next\" \"npm:dev:electron\"",
     "build:next": "next build",
     "start:next": "next start -p 4317",
-    "pack": "npm run build:next && npm run prepare:standalone && electron-builder --dir",
-    "dist": "npm run build:next && npm run prepare:standalone && electron-builder -wl",
-    "dist:win": "npm run build:next && npm run prepare:standalone && electron-builder --win",
+    "pack": "npm run build:next && npm run prepare:standalone && npm run prepare:winsw && electron-builder --dir",
+    "dist": "npm run build:next && npm run prepare:standalone && npm run prepare:winsw && electron-builder -wl",
+    "dist:win": "npm run build:next && npm run prepare:standalone && npm run prepare:winsw && electron-builder --win",
     "dist:linux": "npm run build:next && npm run prepare:standalone && electron-builder --linux",
     "lint": "next lint",
-    "prepare:standalone": "node scripts/prepare-standalone.js"
+    "prepare:standalone": "node scripts/prepare-standalone.js",
+    "prepare:winsw": "node scripts/fetch-winsw.js"
   },
   "dependencies": {
     "adm-zip": "^0.5.16",
@@ -72,9 +73,16 @@
           ]
         }
       ],
-      "icon": "public/icon.ico"
+      "icon": "public/icon.ico",
+      "extraResources": [
+        {
+          "from": "resources/service",
+          "to": "service"
+        }
+      ]
     },
     "nsis": {
+      "include": "build/installer.nsh",
       "oneClick": false,
       "allowToChangeInstallationDirectory": true,
       "perMachine": false,

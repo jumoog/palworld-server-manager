@@ -78,7 +78,9 @@ Grab the latest installer from the
 - **Linux:** `Palworld Server Manager-<version>.AppImage`
 
 > The Windows builds are not yet code-signed, so SmartScreen may show an
-> "unrecognized app" warning. Click **More info → Run anyway** to proceed.
+> "unrecognized app" warning. Click **More info → Run anyway** to proceed. Some
+> antivirus products also flag the bundled service wrapper (WinSW) on heuristics,
+> for the ordinary reason that registering services is what installers do.
 
 ---
 
@@ -148,9 +150,100 @@ the app never moves them.
 
 ---
 
+## Running as a Windows service
+
+On a machine that exists to host servers — a home server, a VPS, a spare box in a
+cupboard — the desktop app is the wrong shape. It needs somebody signed in, and signing
+out takes the worlds down with it.
+
+Installing the manager as a **Windows service** fixes that:
+
+- Worlds start at boot, before anyone logs in, and keep running after you sign out.
+- Scheduled restarts, backups, auto-updates and the crash guardian all run headless.
+- `sc stop` and a normal Windows shutdown stop your worlds **cleanly**, giving Palworld
+  time to save instead of killing it.
+- The desktop app still works — open it and it attaches to the running service.
+
+### Before you install
+
+**Install the app for all users** (or into `C:\Program Files\Palworld Server Manager`).
+The installer's default is a per-user folder under `C:\Users\...`, and the installer script
+will refuse to register a service from there: the service runs as `LocalSystem`, and anyone
+who can write to that folder could then replace the executable and run code as SYSTEM.
+
+Quit the desktop app first, if it's running — the service and the app must not open the
+world registry at the same time.
+
+### Install
+
+Right-click **`install-service.cmd`** in the app's `resources\service\` folder and let it
+elevate, or from an **administrator** PowerShell:
+
+```bash
+& "C:\Program Files\Palworld Server Manager\resources\service\Install-Service.ps1"
+```
+
+It will create and lock down `C:\ProgramData\palworld-server-manager`, copy your existing
+worlds and backups over from `%APPDATA%` (a copy — the originals are left alone), register
+the service, start it, and add firewall rules for each world's game and query ports.
+
+Check on it any time with:
+
+```bash
+sc query PalworldServerManager
+```
+
+### Reaching the UI
+
+The service listens on **127.0.0.1 only**, deliberately. The app has no login screen —
+anyone who can reach port 4317 can browse the filesystem, change server settings and run
+console commands. **Do not expose it to a network.**
+
+To manage the server from another machine, either use Remote Desktop, or forward the port
+over SSH and open `http://127.0.0.1:4317` in your local browser:
+
+```bash
+ssh -L 4317:127.0.0.1:4317 user@your-server
+```
+
+### Things worth knowing
+
+- **Put world installs on a local path** such as `C:\PalworldServers`. A SYSTEM service has
+  no mapped network drives and no OneDrive sync folder, so worlds installed to either will
+  fail to start.
+- **Stop the service before updating the app** (`sc stop PalworldServerManager`). The
+  installer will try to do this for you, but it can only succeed when it's running elevated.
+- **The portable build attaches too.** If you run the portable `.exe` on a machine where
+  the service is running, it connects to the service and shows the service's worlds — not
+  the ones in its own `PSM-Data` folder. Two servers can't share port 4317, so this is the
+  only sensible behaviour, but it's worth knowing before you go looking for missing worlds.
+- **Logs live in two places.** The service writes to
+  `C:\ProgramData\palworld-server-manager\logs\service\`; the desktop app's own launcher log
+  stays at `%APPDATA%\palworld-server-manager\launcher.log`.
+- **"Start automatically at login" is suppressed** while the service is installed — the
+  worlds are already running, so launching the GUI at every sign-in would be redundant. Your
+  setting is remembered and comes back if you uninstall the service.
+- The installer raises the machine-wide `WaitToKillServiceTimeout` to 60 seconds so worlds
+  can finish saving during a Windows shutdown. Pass `-SkipShutdownTimeout` to opt out.
+
+### Going back to desktop-only
+
+```bash
+& "C:\Program Files\Palworld Server Manager\resources\service\Uninstall-Service.ps1"
+```
+
+Your data is not deleted. Note that the service's worlds live in `C:\ProgramData\...`, while
+the desktop app reads `%APPDATA%\...` — the uninstaller prints what to copy if you want to
+carry them back over.
+
+---
+
 ## Requirements
 
-- Windows 10/11 (64-bit) or a modern 64-bit Linux distribution.
+- Windows 10/11 (64-bit), Windows Server 2016 or newer, or a modern 64-bit Linux
+  distribution.
+- To run as a Windows service: .NET Framework 4.6.1+, which ships in-box with every
+  Windows version listed above (the installer checks and tells you if it's missing).
 - Enough disk space for the Palworld dedicated server and its saves.
 - For provisioning new servers: an internet connection (SteamCMD downloads the server).
 

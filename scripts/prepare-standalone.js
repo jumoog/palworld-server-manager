@@ -79,6 +79,15 @@ if (fs.existsSync(modsSrc)) {
   console.log("Bundled UE4SS mods: OK (psm-mods/)");
 }
 
+// 6. stamp the app version. Normally lib/appversion.js gets this from Electron via
+//    PALWORLD_APP_VERSION, but the Windows service host has no Electron app object
+//    to ask, and appversion's package.json fallback resolves against cwd, which
+//    won't find anything useful in the packaged tree. Writing it here means an app
+//    update refreshes it in place — the service never needs re-registering.
+const pkg = JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8"));
+fs.writeFileSync(path.join(out, "app-version.json"), JSON.stringify({ version: pkg.version }));
+console.log("Stamped app version:", pkg.version);
+
 // sanity check
 const serverJs = path.join(out, "server.js");
 if (!fs.existsSync(serverJs)) {
